@@ -355,6 +355,23 @@ Route::group(['prefix' => 'v2'], function () {
             ["GET", "/nested/deep", "web/nested.js:2"],
         ])
 
+    def test_routes_express_skips_commented_out_multiline_mount(self):
+        self.repo.write("web/main.js",
+                        "const old = require('./old');\n"
+                        "const api = require('./api');\n"
+                        "// app.use('/old', auth({\n"
+                        "//   strict: true\n"
+                        "// }), old);\n"
+                        "app.use('/api', api);\n")
+        self.repo.write("web/old.js", "const router = express.Router();\nrouter.get('/gone', h);\nmodule.exports = router;\n")
+        self.repo.write("web/api.js", "const router = express.Router();\nrouter.get('/ok', h);\nmodule.exports = router;\n")
+        out = os.path.join(self.t, "express-commented-mount.json")
+        r = tool("routes.py", self.repo.root, "web", "--out", out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = json.loads(Path(out).read_text(encoding="utf-8"))
+        self.assertIn(["GET", "/api/ok", "web/api.js:2"], rows)
+        self.assertFalse(any(path.startswith("/old") for _, path, _ in rows))
+
     def test_routes_django_urlconfs(self):
         self.repo.write("web/mysite/urls.py",
                         "from django.urls import include, path\n"

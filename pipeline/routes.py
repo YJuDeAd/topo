@@ -554,9 +554,32 @@ def _js_mounts(text):
     n = len(text)
     pos = 0
     while pos < n:
-        m = JS_MOUNT_HEAD.search(text, pos)
+        c = text[pos]
+        if text.startswith("//", pos):
+            nl = text.find("\n", pos + 2)
+            pos = n if nl == -1 else nl + 1
+            continue
+        if text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end == -1:
+                return
+            pos = end + 2
+            continue
+        if c in "'\"`":
+            end = _js_skip_string(text, pos)
+            if end >= n and (c == "`" or (n > 0 and text[-1] != c)):
+                return
+            pos = end
+            continue
+        if not (c.isalpha() or c in "_$"):
+            pos += 1
+            continue
+        m = JS_MOUNT_HEAD.match(text, pos)
         if not m:
-            break
+            pos += 1
+            while pos < n and (text[pos].isalnum() or text[pos] in "_$"):
+                pos += 1
+            continue
         parent, _, prefix = m.groups()
         i = m.end()
         while i < n:
