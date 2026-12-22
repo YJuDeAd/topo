@@ -372,6 +372,23 @@ Route::group(['prefix' => 'v2'], function () {
         self.assertIn(["GET", "/api/ok", "web/api.js:2"], rows)
         self.assertFalse(any(path.startswith("/old") for _, path, _ in rows))
 
+    def test_routes_express_skips_regex_and_division_before_mount(self):
+        self.repo.write("web/main.js",
+                        "const api = require('./api');\n"
+                        "const trim = s => s.replace(/\\/*$/, '');\n"
+                        "const esc = s => s.replace(/`/g, '');\n"
+                        "const quotes = /['\"]/;\n"
+                        "const cls = /[/*`]/;\n"
+                        "const r = a / b;\n"
+                        "app.use('/api', api);\n")
+        self.repo.write("web/api.js", "const router = express.Router();\nrouter.get('/ok', h);\nmodule.exports = router;\n")
+        out = os.path.join(self.t, "express-regex-outer.json")
+        r = tool("routes.py", self.repo.root, "web", "--out", out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(Path(out).read_text(encoding="utf-8")), [
+            ["GET", "/api/ok", "web/api.js:2"],
+        ])
+
     def test_routes_django_urlconfs(self):
         self.repo.write("web/mysite/urls.py",
                         "from django.urls import include, path\n"
@@ -1337,6 +1354,8 @@ class HostileInput(unittest.TestCase):
             "unclosed single quote": "app.use('/a', 'x" * 10000,
             "unclosed template": "app.use('/a', `x\n" * 10000,
             "unclosed block comment": "app.use('/a', /* \n" * 10000,
+            "unclosed regex": "const r = /abc\n" * 10000 + "app.use('/a', (\n",
+            "unclosed regex in mount": "app.use('/a', /abc\n" * 10000,
         }
         for name, text in cases.items():
             with self.subTest(case=name):

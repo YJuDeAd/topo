@@ -545,16 +545,51 @@ def _js_skip_regex(text, i):
     return n
 
 
+def _js_advance(text, i, prev_kind):
+    """Advance one JS token at i, skipping strings and regex literals (when prev_kind == 'punct').
+
+    Returns (next_index, new_prev_kind, unclosed).
+    """
+    n = len(text)
+    c = text[i]
+    if c in "'\"`":
+        end = _js_skip_string(text, i)
+        unclosed = end >= n and (c == "`" or (n > 0 and text[-1] != c))
+        return end, "value", unclosed
+    if c == "/":
+        if prev_kind == "punct":
+            return _js_skip_regex(text, i), "value", False
+        return i + 1, "punct", False
+    if c.isalpha() or c in "_$":
+        j = i + 1
+        while j < n and (text[j].isalnum() or text[j] in "_$"):
+            j += 1
+        word = text[i:j]
+        return j, ("punct" if word in JS_REGEX_KEYWORDS else "value"), False
+    if c.isdigit():
+        j = i + 1
+        while j < n and (text[j].isalnum() or text[j] in "._"):
+            j += 1
+        return j, "value", False
+    return i + 1, ("punct" if c in JS_REGEX_PREV else "value"), False
+
+
 def _js_mounts(text):
     """Yield (parent, prefix, router_name) for Express-style .use('/prefix', ..., router) calls.
 
     Scans arguments with balanced (), [], {} while skipping comments, strings, template literals,
     and regex literals. Keeps total work linear even on unclosed calls, strings, or comments.
     """
+    if ".use(" not in text:
+        return
     n = len(text)
     pos = 0
+    prev_kind = "punct"
     while pos < n:
         c = text[pos]
+        if c.isspace():
+            pos += 1
+            continue
         if text.startswith("//", pos):
             nl = text.find("\n", pos + 2)
             pos = n if nl == -1 else nl + 1
@@ -565,20 +600,15 @@ def _js_mounts(text):
                 return
             pos = end + 2
             continue
-        if c in "'\"`":
-            end = _js_skip_string(text, pos)
-            if end >= n and (c == "`" or (n > 0 and text[-1] != c)):
+        if c.isalpha() or c in "_$":
+            m = JS_MOUNT_HEAD.match(text, pos)
+            if not m:
+                pos, prev_kind, _ = _js_advance(text, pos, prev_kind)
+                continue
+        else:
+            pos, prev_kind, unclosed = _js_advance(text, pos, prev_kind)
+            if unclosed:
                 return
-            pos = end
-            continue
-        if not (c.isalpha() or c in "_$"):
-            pos += 1
-            continue
-        m = JS_MOUNT_HEAD.match(text, pos)
-        if not m:
-            pos += 1
-            while pos < n and (text[pos].isalnum() or text[pos] in "_$"):
-                pos += 1
             continue
         parent, _, prefix = m.groups()
         i = m.end()
@@ -600,13 +630,14 @@ def _js_mounts(text):
             return
         if text[i] != ",":
             pos = i
+            prev_kind = "value"
             continue
         i += 1
         depth_stack = []
         last_arg = ""
         arg_token = ""
         arg_count = 0
-        prev_kind = "punct"
+        arg_prev_kind = "punct"
         closed = False
         while i < n:
             c = text[i]
@@ -623,34 +654,6 @@ def _js_mounts(text):
                     return
                 i = end + 2
                 continue
-            if c in "'\"`":
-                end = _js_skip_string(text, i)
-                if end >= n and (text[i] == "`" or (n > 0 and text[-1] != text[i])):
-                    return
-                if not depth_stack:
-                    arg_count += 1
-                    if arg_count == 1:
-                        arg_token = text[i:end]
-                i = end
-                prev_kind = "value"
-                continue
-            if c == "/":
-                if prev_kind == "punct":
-                    end = _js_skip_regex(text, i)
-                    if not depth_stack:
-                        arg_count += 1
-                        if arg_count == 1:
-                            arg_token = text[i:end]
-                    i = end
-                    prev_kind = "value"
-                    continue
-                if not depth_stack:
-                    arg_count += 1
-                    if arg_count == 1:
-                        arg_token = c
-                i += 1
-                prev_kind = "punct"
-                continue
             if c in "([{":
                 depth_stack.append(c)
                 if len(depth_stack) == 1:
@@ -658,7 +661,7 @@ def _js_mounts(text):
                     if arg_count == 1:
                         arg_token = c
                 i += 1
-                prev_kind = "punct"
+                arg_prev_kind = "punct"
                 continue
             if c in ")]}":
                 if not depth_stack:
@@ -674,7 +677,7 @@ def _js_mounts(text):
                 if c == expected:
                     depth_stack.pop()
                 i += 1
-                prev_kind = "value"
+                arg_prev_kind = "value"
                 continue
             if c == "," and not depth_stack:
                 if arg_count:
@@ -682,48 +685,29 @@ def _js_mounts(text):
                     arg_token = ""
                     arg_count = 0
                 i += 1
-                prev_kind = "punct"
+                arg_prev_kind = "punct"
                 continue
             if c == ";" and not depth_stack:
                 i += 1
                 break
-            if c.isalpha() or c in "_$":
-                j = i + 1
-                while j < n and (text[j].isalnum() or text[j] in "_$"):
-                    j += 1
-                word = text[i:j]
-                if not depth_stack:
-                    arg_count += 1
-                    if arg_count == 1:
-                        arg_token = word
-                prev_kind = "punct" if word in JS_REGEX_KEYWORDS else "value"
-                i = j
-                continue
-            if c.isdigit():
-                j = i + 1
-                while j < n and (text[j].isalnum() or text[j] in "._"):
-                    j += 1
-                if not depth_stack:
-                    arg_count += 1
-                    if arg_count == 1:
-                        arg_token = text[i:j]
-                prev_kind = "value"
-                i = j
-                continue
+            end, arg_prev_kind, unclosed = _js_advance(text, i, arg_prev_kind)
+            if unclosed:
+                return
             if not depth_stack:
                 arg_count += 1
                 if arg_count == 1:
-                    arg_token = c
-            prev_kind = "punct" if c in JS_REGEX_PREV else "value"
-            i += 1
+                    arg_token = text[i:end]
+            i = end
         if closed:
             if JS_IDENT.fullmatch(last_arg):
                 yield parent, prefix, last_arg
             pos = i
+            prev_kind = "value"
         else:
             if i >= n:
                 return
             pos = i
+            prev_kind = "punct"
 
 
 def _collect_express(checkout, files):
